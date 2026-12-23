@@ -1,0 +1,65 @@
+#!/bin/sh
+# Generate native GRUB menuentries from Fedora's BLS /loader/entries/*.conf
+# Uses a letter-prefixed --id ("fedora-...") to work around upstream GNU GRUB's
+# grub_strtoul() bug when a Fedora machine-id starts with digits 0-9.
+
+# 替换为你的 Fedora /boot 分区 UUID（通过 `lsblk -f` 查看）
+FEDORA_BOOT_UUID="REPLACE_WITH_YOUR_FEDORA_BOOT_UUID"
+
+# 可选：为所有 Fedora 内核额外追加的参数（例如 Pixelbook Eve 无线网卡修复参数）
+# 如不需要额外参数，留空即可：EXTRA_KERNEL_OPTS=""
+EXTRA_KERNEL_OPTS="pcie_ports=compat"
+
+FEDORA_DEV="/dev/disk/by-uuid/${FEDORA_BOOT_UUID}"
+[ -e "${FEDORA_DEV}" ] || exit 0
+
+MOUNTED_BY_US=0
+MNT="$(findmnt -rn -o TARGET "${FEDORA_DEV}" 2>/dev/null | head -n1 || true)"
+if [ -z "${MNT}" ]; then
+    MNT="$(mktemp -d /tmp/grub-fedora-boot.XXXXXX)"
+    mount -o ro "${FEDORA_DEV}" "${MNT}" 2>/dev/null || { rmdir "${MNT}"; exit 0; }
+    MOUNTED_BY_US=1
+fi
+
+cleanup() {
+    if [ "${MOUNTED_BY_US}" = "1" ]; then
+        umount "${MNT}" 2>/dev/null || true
+        rmdir "${MNT}" 2>/dev/null || true
+    fi
+}
+trap cleanup EXIT
+
+ENTRIES_DIR="${MNT}/loader/entries"
+[ -d "${ENTRIES_DIR}" ] || exit 0
+
+for f in $(ls -1 "${ENTRIES_DIR}"/*.conf 2>/dev/null | grep -v -- '-0-rescue\.conf$' | sort -rV || true) \
+         $(ls -1 "${ENTRIES_DIR}"/*-0-rescue.conf 2>/dev/null || true); do
+    [ -f "$f" ] || continue
+    title="$(sed -n 's/^title[[:space:]]\+//p' "$f" | head -n1)"
+    linux_path="$(sed -n 's/^linux[[:space:]]\+//p' "$f" | head -n1)"
+    initrd_path="$(sed -n 's/^initrd[[:space:]]\+//p' "$f" | head -n1 | sed 's/[[:space:]]*\$tuned_initrd//g')"
+    options="$(sed -n 's/^options[[:space:]]\+//p' "$f" | head -n1 | sed 's/[[:space:]]*\$tuned_params//g')"
+    [ -n "${title}" ] && [ -n "${linux_path}" ] || continue
+
+    for opt in ${EXTRA_KERNEL_OPTS}; do
+        case " ${options} " in
+            *" ${opt} "*) ;;
+            *) options="${options} ${opt}" ;;
+        esac
+    done
+
+    id="fedora-$(basename "$f" .conf)"
+    cat << MENUENTRY
+menuentry '${title}' --class fedora --class gnu-linux --class gnu --class os \$menuentry_id_option '${id}' {
+	savedefault
+	load_video
+	set gfxpayload=keep
+	insmod gzio
+	insmod part_gpt
+	insmod ext2
+	search --no-floppy --fs-uuid --set=root ${FEDORA_BOOT_UUID}
+	linux	${linux_path} ${options}
+	initrd	${initrd_path}
+}
+MENUENTRY
+done

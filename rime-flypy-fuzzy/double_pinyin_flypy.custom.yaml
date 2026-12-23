@@ -1,0 +1,9 @@
+patch:
+  # 小鹤双拼平翘舌模糊音：zh(v) <-> z, ch(i) <-> c, sh(u) <-> s
+  speller/algebra/+:
+    - derive/^v/z/
+    - derive/^z/v/
+    - derive/^i/c/
+    - derive/^c/i/
+    - derive/^u/s/
+    - derive/^s/u/
